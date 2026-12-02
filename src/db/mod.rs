@@ -47,6 +47,16 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), AppError> {
         .map_err(|e| AppError::Config(format!("Migration fehlgeschlagen: {e}")))
 }
 
+/// Höchste Migration, die dieses Programm kennt (eine Datenbank mit höherer stammt von einer
+/// neueren Fassung und liesse sich nicht öffnen).
+pub fn latest_migration() -> i64 {
+    migrations::migrator()
+        .iter()
+        .map(|m| m.version)
+        .max()
+        .unwrap_or(0)
+}
+
 /// Öffnen und migrieren in einem Schritt.
 pub async fn connect(config: &Config) -> Result<SqlitePool, AppError> {
     let pool = open(config).await?;

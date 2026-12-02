@@ -18,6 +18,7 @@ use crate::error::{AppError, AppResult};
 use crate::services::blocking::{self, Updater};
 use crate::services::dieter::{self, DieterState};
 use crate::services::domains::{self, Kind};
+use crate::services::migration::{self, MigrationState};
 use crate::services::{dashboard, querylog, settings, sync, zones};
 use nrzdns_engine::Engine;
 use nrzdns_types::{
@@ -370,6 +371,8 @@ pub struct Ctx<'a> {
     pub updater: &'a Updater,
     /// Für Aufrufe der eigenen REST-API (`api_request` und die lesenden Werkzeuge darauf).
     pub dieter: &'a DieterState,
+    /// Offene Downloads für `migration_export`.
+    pub migration: &'a MigrationState,
     pub allow_changes: bool,
 }
 
@@ -822,6 +825,45 @@ const TOOLS: &[Tool] = &[
             })
         },
     },
+    Tool {
+        name: "migration_export",
+        title: "Umzug: exportieren",
+        description: "Alle Daten und Einstellungen dieser Instanz für einen Umzug bereitstellen \
+            (Zonen, Regeln, Sperrlisten, Einstellungen, Konten, MCP-Tokens, Reverse Proxy, \
+            Zertifikate, Integrationen, Abfrageprotokoll – der ganze Datenordner). Liefert \
+            {format, app, version, download_path, expires_in, size_bytes}: unter \
+            GET <Basis-URL><download_path> gibt es 15 Minuten lang (mehrfach abrufbar) ein tar.gz \
+            ohne weitere Anmeldung – der Pfad ist der Zugang, also geheim halten. Das Archiv \
+            enthält Geheimnisse (Passwort-Hashes, API-Schlüssel). Auf der Zielinstanz mit \
+            migration_import übernehmen.",
+        changes: true,
+        idempotent: false,
+        schema: no_args,
+    },
+    Tool {
+        name: "migration_import",
+        title: "Umzug: importieren",
+        description: "Alle Daten einer anderen nrzNetwork-Instanz übernehmen und die eigenen \
+            ERSETZEN: lädt das tar.gz von url (z. B. <Quelle>/api/migration/<token> aus \
+            migration_export der Quelle, optional mit Bearer-Token), prüft es (nrz-migration.json, \
+            Datenbank nicht neuer als diese Fassung) und legt es bereit. Danach beendet sich \
+            nrzNetwork nach etwa einer Sekunde mit Exit-Code 75; beim Neustart wandern die \
+            bisherigen Daten nach .migration/backup-<Zeit>/ im Datenordner und die neuen werden \
+            übernommen (auch Konten und MCP-Tokens der Quelle – danach gelten deren Tokens).",
+        changes: true,
+        idempotent: false,
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "http(s)-Adresse des Umzugsarchivs (tar.gz)." },
+                    "bearer": { "type": "string", "description": "Optional: Bearer-Token für den Download." }
+                },
+                "required": ["url"],
+                "additionalProperties": false
+            })
+        },
+    },
 ];
 
 /// Werkzeuge für `tools/list`; ohne „Änderungen erlauben“ nur die lesenden.
@@ -851,9 +893,9 @@ pub fn tool_list(allow_changes: bool) -> Vec<Value> {
                 "annotations": {
                     "title": t.title,
                     "readOnlyHint": !t.changes && (t.name != "api_request" || !allow_changes),
-                    "destructiveHint": t.name == "remove_rule" || t.name == "api_request",
+                    "destructiveHint": matches!(t.name, "remove_rule" | "api_request" | "migration_import"),
                     "idempotentHint": t.idempotent,
-                    "openWorldHint": matches!(t.name, "dns_lookup" | "api_request")
+                    "openWorldHint": matches!(t.name, "dns_lookup" | "api_request" | "migration_import")
                 }
             })
         })
@@ -1457,6 +1499,32 @@ async fn run(ctx: &Ctx<'_>, name: &str, a: &Value) -> ToolResult {
                 engine.cache_remove(&domains::domain(&a.name)?)
             };
             Ok(json!({ "removed": removed }))
+        }
+        "migration_export" => Ok(migration::offer(
+            ctx.migration,
+            &config.data_dir,
+            &config.database_path(),
+        )),
+        "migration_import" => {
+            #[derive(Deserialize, Default)]
+            #[serde(deny_unknown_fields)]
+            struct A {
+                url: String,
+                bearer: Option<String>,
+            }
+            let a: A = args(a)?;
+            let summary = migration::import(
+                &config.data_dir,
+                &config.database_path(),
+                &a.url,
+                a.bearer.as_deref(),
+            )
+            .await?;
+            // Tests (ohne Hintergrundarbeiten) laufen weiter
+            if config.background {
+                migration::schedule_restart(pool.clone());
+            }
+            to_value(summary)
         }
         other => Err(ToolError::Unknown(format!("Unbekanntes Werkzeug: {other}"))),
     }

@@ -10,6 +10,7 @@
 use crate::config::Config;
 use crate::services::blocking::Updater;
 use crate::services::mcp::{self, Access, Ctx, McpState, ToolError};
+use crate::services::migration::{self as umzug, MigrationState};
 use nrzdns_engine::Engine;
 use rocket::data::{Data, ToByteUnit};
 use rocket::http::{ContentType, Header, Status};
@@ -27,7 +28,8 @@ pub fn routes() -> Vec<Route> {
         delete_mcp,
         options_mcp,
         well_known,
-        post_dieter
+        post_dieter,
+        get_migration
     ]
 }
 
@@ -42,7 +44,8 @@ const INSTRUCTIONS: &str =
     aufrufen (alle Kennzahlen in einem Aufruf); Details mit get_statistics, get_server_status, \
     get_blocking_status, get_query_log, get_proxy, get_docker, get_network_map und dns_lookup. \
     Alles andere über api_request (Endpunkte: list_api_endpoints). Filter schalten set_blocking \
-    (dauerhaft) und pause_blocking (auf Zeit), sofern das Token Änderungen darf.";
+    (dauerhaft) und pause_blocking (auf Zeit), sofern das Token Änderungen darf. Umzug auf eine \
+    andere Instanz: migration_export (Quelle) und migration_import (Ziel, ersetzt alle Daten).";
 
 /// Was die Anfrage an Kopfzeilen mitbringt (nie abweisend – die Antwort baut der Handler).
 struct McpHeaders {
@@ -157,6 +160,7 @@ async fn post_mcp(
     updater: &State<Updater>,
     state: &State<McpState>,
     dieter: &State<crate::services::dieter::DieterState>,
+    migration: &State<MigrationState>,
 ) -> Reply {
     // Kein Schutz über Origin nötig: ohne Token (kein Cookie) geht nichts, auch nicht per
     // DNS-Rebinding – so funktionieren auch Clients im Browser (z. B. MCP Inspector).
@@ -193,6 +197,7 @@ async fn post_mcp(
         engine,
         updater,
         dieter,
+        migration,
         allow_changes,
     };
     match message {
@@ -401,4 +406,42 @@ async fn post_dieter(
         }
         _ => rpc_error(id, -32601, "Method not found"),
     })
+}
+
+/// Umzugsarchiv aus `migration_export`: das Token im Pfad ist der Zugang (15 Minuten,
+/// mehrfach abrufbar). Ohne Sitzung, unbekannt oder abgelaufen → 404.
+#[get("/api/migration/<token>")]
+async fn get_migration(
+    token: &str,
+    pool: &State<SqlitePool>,
+    config: &State<Config>,
+    state: &State<MigrationState>,
+) -> Result<MigrationArchive, Status> {
+    if !state.valid(token) {
+        return Err(Status::NotFound);
+    }
+    match umzug::export(pool, &config.data_dir, &config.database_path()).await {
+        Ok(f) => Ok(MigrationArchive(f)),
+        Err(e) => {
+            tracing::error!("Umzug: Export fehlgeschlagen: {e}");
+            Err(Status::InternalServerError)
+        }
+    }
+}
+
+struct MigrationArchive(umzug::ExportFile);
+
+impl<'r> Responder<'r, 'static> for MigrationArchive {
+    fn respond_to(self, _: &'r Request<'_>) -> response::Result<'static> {
+        let name = format!("nrznetwork-{}-migration.tar.gz", crate::VERSION);
+        Response::build()
+            .header(ContentType::new("application", "gzip"))
+            .header(Header::new("Cache-Control", "no-store"))
+            .header(Header::new(
+                "Content-Disposition",
+                format!("attachment; filename=\"{name}\""),
+            ))
+            .sized_body(usize::try_from(self.0.len).ok(), self.0.file)
+            .ok()
+    }
 }

@@ -41,6 +41,9 @@ pub async fn build_with(figment: Figment) -> Result<Rocket<Build>, error::AppErr
             "NRZDNS_MCP_TOKEN: mindestens 16 Zeichen.".into(),
         ));
     }
+    // Fertigen Umzug (migration_import) übernehmen, bevor die Datenbank offen ist
+    std::fs::create_dir_all(&config.data_dir)?;
+    services::migration::apply_pending(&config.data_dir)?;
     let pool = db::connect(&config).await?;
     // Ein selbst gesetzter secret_key hat Vorrang; sonst der aus der Datenbank.
     let figment = figment.join((
@@ -92,6 +95,7 @@ pub async fn build_with(figment: Figment) -> Result<Rocket<Build>, error::AppErr
         .manage(services::blocking::Updater::default())
         .manage(fairings::LogWriter::default())
         .manage(services::mcp::McpState::default())
+        .manage(services::migration::MigrationState::default())
         .manage(services::spy::SpyState::default())
         .manage(services::components::Components::default())
         .manage(services::dieter::DieterState::default())

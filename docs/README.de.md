@@ -54,7 +54,7 @@ Du brauchst Docker. Das Image enthält Programm und Oberfläche.
 docker run -d --name nrzdns \
   -p 53:53/udp -p 53:53/tcp -p 8380:8380 \
   -v nrzdns-data:/data \
-  ghcr.io/nicorenezweers/nrz-dns:1.15.0
+  ghcr.io/nicorenezweers/nrz-dns:1.16.0
 ```
 
 Das Image ist für mehrere Architekturen gebaut (`linux/amd64`, `linux/arm64`) und erscheint mit jedem [Release](https://github.com/nicorenezweers/nrzNetwork/releases). Selbst bauen (Docker mit buildx und `cargo`, das nur das Dockerfile erzeugt – übersetzt wird alles in Docker):
@@ -74,7 +74,7 @@ cargo xtask docker -t nrzdns
 ```yaml
 services:
   nrzdns:
-    image: ghcr.io/nicorenezweers/nrz-dns:1.15.0   # oder: build: .
+    image: ghcr.io/nicorenezweers/nrz-dns:1.16.0   # oder: build: .
     container_name: nrzdns
     restart: unless-stopped
     ports:
@@ -108,10 +108,10 @@ Der Container läuft als Benutzer `1000` ohne zusätzliche Rechte. Docker (ab 20
 Jedes [Release](https://github.com/nicorenezweers/nrzNetwork/releases) enthält das Programm für Linux (`amd64`, `arm64`) als einzelne Datei, dazu `SHA256SUMS`. Die Wurzelzertifikate für DoT, DoH und das Laden der Sperrlisten bringt es selbst mit.
 
 ```bash
-curl -LO https://github.com/nicorenezweers/nrzNetwork/releases/download/v1.15.0/nrzdns-1.15.0-linux-amd64
-chmod +x nrzdns-1.15.0-linux-amd64
-sudo setcap 'cap_net_bind_service=+ep' nrzdns-1.15.0-linux-amd64   # Port 53 ohne root
-NRZDNS_ADDRESS=0.0.0.0 NRZDNS_PORT=8380 NRZDNS_DATA_DIR=./data ./nrzdns-1.15.0-linux-amd64
+curl -LO https://github.com/nicorenezweers/nrzNetwork/releases/download/v1.16.0/nrzdns-1.16.0-linux-amd64
+chmod +x nrzdns-1.16.0-linux-amd64
+sudo setcap 'cap_net_bind_service=+ep' nrzdns-1.16.0-linux-amd64   # Port 53 ohne root
+NRZDNS_ADDRESS=0.0.0.0 NRZDNS_PORT=8380 NRZDNS_DATA_DIR=./data ./nrzdns-1.16.0-linux-amd64
 ```
 
 Zum Ausprobieren, ohne Port 53 anzufassen, auf einer anderen Adresse lauschen lassen, z. B. `NRZDNS_DNS_LISTEN=127.0.0.1:5353`, und mit `dig @127.0.0.1 -p 5353 example.com` fragen.
@@ -119,7 +119,7 @@ Zum Ausprobieren, ohne Port 53 anzufassen, auf einer anderen Adresse lauschen la
 ### Beide Architekturen
 
 ```bash
-cargo xtask docker --platform linux/amd64,linux/arm64 -t <registry>/nrz-dns:1.15.0 --push
+cargo xtask docker --platform linux/amd64,linux/arm64 -t <registry>/nrz-dns:1.16.0 --push
 ```
 
 Rust wird quer-kompiliert, nicht emuliert – der arm64-Build ist auf einem x86-Rechner also schnell und umgekehrt. Nur das Programm, gzip-komprimiert je Architektur (für die Umbrel-App): `cargo xtask store-binaries <ordner>`. Das Dockerfile als Datei (z. B. für `docker compose build`): `cargo xtask dockerfile > Dockerfile`.
@@ -217,6 +217,8 @@ CORS ist offen (der Zugang hängt nur am Token, nie an Cookies) – auch Clients
 | `get_components` | Eingebauter Cloudflare Tunnel und NetBird-Client |
 | `list_api_endpoints` | Alle REST-Endpunkte (für `api_request`) |
 | `api_request` `{method?, path, query?, body?}` | Beliebiger REST-Aufruf (Pfad ohne `/api/v1`, z. B. `GET /cloudflare/zones`); lesende Tokens nur `GET` |
+| `migration_export` ✎ | Umzug auf eine andere Instanz vorbereiten: `{format: "nrz-migration/1", app, version, download_path, expires_in: 900, size_bytes}`. `GET <Basis-URL><download_path>` (`/api/migration/<token>`, ohne weitere Anmeldung, 15 Minuten gültig, mehrfach abrufbar) liefert den ganzen Datenordner als `tar.gz` – konsistente Kopie der Datenbank (`VACUUM INTO`), Sperrlisten, Zertifikate, Komponenten und `nrz-migration.json`. Enthält Geheimnisse. |
+| `migration_import` `{url, bearer?}` ✎ | **Ersetzt alle Daten** durch so ein Archiv: lädt und prüft es, legt es in `.migration/incoming/` bereit und beendet sich etwa eine Sekunde später mit Code 75, damit Docker/der Supervisor neu startet. Beim Start wandern die bisherigen Daten nach `.migration/backup-<Unix-Zeit>/` und die importierten an ihre Stelle (samt Konten und MCP-Tokens der Quelle). |
 
 ✎ = nur für Tokens, die ändern dürfen; bei den anderen fehlen diese Werkzeuge schon in der Liste. `range` ist `hour`, `day` (Vorgabe), `week` oder `month`. Jedes Ergebnis kommt als JSON-Text und als `structuredContent`.
 
