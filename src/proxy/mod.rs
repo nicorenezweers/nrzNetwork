@@ -411,10 +411,12 @@ fn wants_upgrade(headers: &HeaderMap) -> Option<HeaderValue> {
     }
 }
 
-/// Namen, die sicher das Gerät selbst meinen (IP, ohne Punkt, `.local`).
+/// Namen, die sicher das Gerät selbst meinen (IP, `umbrel`, `.local`). Andere Namen ohne
+/// Punkt (Tippfehler) werden normal aufgelöst und landen sonst auf der eigenen Fehlerseite.
 fn is_device_name(host: &str) -> bool {
     host.parse::<IpAddr>().is_ok()
-        || !host.contains('.')
+        || host == "umbrel"
+        || host == "localhost"
         || host.ends_with(".local")
         || host.ends_with(".localhost")
 }
@@ -888,5 +890,6 @@ mod tests {
         assert!(is_device_name("umbrel"));
         assert!(is_device_name("umbrel.local"));
         assert!(!is_device_name("dns.nrz.ch"));
+        assert!(!is_device_name("typo"));
     }
 }
